@@ -1,26 +1,42 @@
 # photo-library-tools
 
-Herramientas para limpiar bibliotecas de Fotos de macOS (`.photoslibrary`) trabajando directamente sobre los ficheros, sin pasar por la app Fotos.
+Tools for cleaning macOS Photos libraries (`.photoslibrary`) by working on the files directly, without the Photos app.
 
-## Qué hace
+## What it does
 
-**Dedup de originales.** Busca ficheros idénticos byte a byte dentro de `originals/` de una biblioteca y borra las copias sobrantes, dejando una.
+**Deduplicate originals.** Finds byte-identical files inside a library's `originals/` and deletes the extra copies, keeping one.
 
-- Detecta por contenido (SHA-256), no por nombre: Fotos renombra cada importación con un UUID.
-- Por defecto solo informa (dry-run). Borrar requiere un flag explícito.
+- Matches by content (SHA-256), not by name: Photos renames every import with a UUID.
+- Dry-run by default. Deleting requires an explicit flag.
+- `.aae` files (edit adjustments) are excluded: two identical ones can belong to different photos.
 
-## Aviso
+## Usage
 
-Borrar en `originals/` deja la base de datos de Fotos inconsistente: Fotos mostrará fotos sin original. Asumido: la biblioteca se usa como almacén de ficheros (se abre con "Mostrar contenido del paquete"), no desde Fotos.
+```sh
+python3 -m venv .venv && .venv/bin/pip install pytest black
+cp .env.example .env   # set your PHOTO_ROOT
+set -a; source .env; set +a
 
-## Estructura de una `.photoslibrary`
+.venv/bin/python photo_dedup.py                          # dry-run on every library under PHOTO_ROOT
+.venv/bin/python photo_dedup.py "<path>.photoslibrary"   # a single library
+.venv/bin/python photo_dedup.py --apply                  # delete
+.venv/bin/pytest
+```
+
+Each run writes a TSV to `logs/` with every duplicate, the kept copy and its status (`dry-run`, `deleted`, `skipped: <reason>`).
+
+## Warning
+
+Deleting from `originals/` leaves the Photos database inconsistent: Photos will show photos with missing originals. This is accepted: the library is used as file storage (opened with "Show Package Contents"), not through Photos.
+
+## Structure of a `.photoslibrary`
 
 ```
 Library.photoslibrary/
-├── originals/0..F/<UUID>.<ext>   # originales importados (jpeg, heic, mov, png, aae…)
-├── database/                     # Photos.sqlite: no se lee ni se toca
-├── resources/                    # miniaturas y derivados: no se tocan
+├── originals/0..F/<UUID>.<ext>   # imported originals (jpeg, heic, mov, png, aae…)
+├── database/                     # Photos.sqlite: never read or modified
+├── resources/                    # thumbnails and derivatives: never modified
 └── …
 ```
 
-Solo se actúa sobre `originals/`.
+Only `originals/` is touched.

@@ -1,0 +1,205 @@
+from pathlib import Path
+
+import pytest
+
+from photo_dedup import apply_deletions, find_libraries, main, scan_library
+
+PHOTO = b"\xff\xd8 jpeg bytes " * 100
+OTHER = b"\xff\xd8 other imgs " * 100  # same length as PHOTO, different content
+
+
+def make_library(root: Path, name: str = "Lib.photoslibrary") -> Path:
+    lib = root / name
+    for sub in ("originals", "database", "resources"):
+        (lib / sub).mkdir(parents=True)
+    return lib
+
+
+def put(lib: Path, rel: str, content: bytes) -> Path:
+    path = lib / "originals" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def files_in(lib: Path) -> set[str]:
+    return {str(p.relative_to(lib)) for p in lib.rglob("*") if p.is_file()}
+
+
+# Main path
+
+
+def test_identical_files_with_different_names_keep_exactly_one(tmp_path):
+    lib = make_library(tmp_path)
+    a = put(lib, "0/AAA.jpeg", PHOTO)
+    b = put(lib, "4/BBB.jpeg", PHOTO)
+    c = put(lib, "9/CCC.jpeg", PHOTO)
+
+    groups = scan_library(lib)
+    result = apply_deletions(lib, groups)
+
+    assert a.exists() and not b.exists() and not c.exists()
+    assert len(result.deleted) == 2 and not result.skipped
+
+
+def test_dry_run_deletes_nothing_and_logs(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+    before = files_in(lib)
+    log = tmp_path / "log.tsv"
+
+    assert main([str(lib), "--log", str(log)]) == 0
+
+    assert files_in(lib) == before
+    rows = log.read_text().splitlines()
+    assert len(rows) == 2 and rows[1].endswith("dry-run")
+
+
+def test_apply_via_cli_deletes_and_logs(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+    log = tmp_path / "log.tsv"
+
+    main([str(lib), "--apply", "--log", str(log)])
+
+    assert files_in(lib) == {"originals/0/A.jpeg"}
+    assert log.read_text().splitlines()[1].endswith("deleted")
+
+
+# Never treated as duplicates
+
+
+def test_same_size_different_content_is_not_duplicate(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", OTHER)
+
+    assert scan_library(lib) == []
+
+
+def test_same_name_different_content_is_not_duplicate(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/IMG_0001.jpeg", PHOTO)
+    put(lib, "1/IMG_0001.jpeg", PHOTO + b"x")
+
+    assert scan_library(lib) == []
+
+
+def test_aae_sidecars_are_never_deduplicated(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.aae", b"<plist>crop</plist>")
+    put(lib, "1/B.aae", b"<plist>crop</plist>")
+
+    assert scan_library(lib) == []
+
+
+def test_empty_files_are_ignored(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", b"")
+    put(lib, "1/B.jpeg", b"")
+
+    assert scan_library(lib) == []
+
+
+def test_symlinks_are_ignored(tmp_path):
+    lib = make_library(tmp_path)
+    real = put(lib, "0/A.jpeg", PHOTO)
+    (lib / "originals/1").mkdir()
+    (lib / "originals/1/link.jpeg").symlink_to(real)
+
+    assert scan_library(lib) == []
+
+
+def test_files_outside_originals_are_untouched(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    (lib / "resources/thumb.jpeg").write_bytes(PHOTO)
+    (lib / "database/copy.jpeg").write_bytes(PHOTO)
+
+    assert scan_library(lib) == []
+
+
+def test_copies_in_different_libraries_are_not_duplicates(tmp_path):
+    lib1 = make_library(tmp_path, "One.photoslibrary")
+    lib2 = make_library(tmp_path, "Two.photoslibrary")
+    put(lib1, "0/A.jpeg", PHOTO)
+    put(lib2, "0/A.jpeg", PHOTO)
+
+    main([str(tmp_path), "--apply", "--log", str(tmp_path / "log.tsv")])
+
+    assert (lib1 / "originals/0/A.jpeg").exists()
+    assert (lib2 / "originals/0/A.jpeg").exists()
+
+
+# Changes between scan and delete
+
+
+def test_duplicate_modified_after_scan_is_skipped(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    b = put(lib, "1/B.jpeg", PHOTO)
+    groups = scan_library(lib)
+    b.write_bytes(OTHER)  # same size, different content
+
+    result = apply_deletions(lib, groups)
+
+    assert b.exists() and not result.deleted
+    assert "content differs" in result.skipped[0][2]
+
+
+def test_kept_copy_missing_at_apply_skips_deletion(tmp_path):
+    lib = make_library(tmp_path)
+    a = put(lib, "0/A.jpeg", PHOTO)
+    b = put(lib, "1/B.jpeg", PHOTO)
+    groups = scan_library(lib)
+    a.unlink()
+
+    result = apply_deletions(lib, groups)
+
+    assert b.exists() and not result.deleted
+
+
+def test_kept_copy_resized_after_scan_skips_deletion(tmp_path):
+    lib = make_library(tmp_path)
+    a = put(lib, "0/A.jpeg", PHOTO)
+    b = put(lib, "1/B.jpeg", PHOTO)
+    groups = scan_library(lib)
+    a.write_bytes(PHOTO + b"more")
+
+    result = apply_deletions(lib, groups)
+
+    assert b.exists() and "size changed" in result.skipped[0][2]
+
+
+def test_second_apply_finds_nothing(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+    apply_deletions(lib, scan_library(lib))
+
+    assert scan_library(lib) == []
+
+
+# Inputs
+
+
+def test_folder_without_originals_is_rejected(tmp_path):
+    fake = tmp_path / "Fake.photoslibrary"
+    fake.mkdir()
+
+    with pytest.raises(ValueError):
+        scan_library(fake)
+
+
+def test_find_libraries_does_not_descend_into_libraries(tmp_path):
+    lib = make_library(tmp_path / "2023")
+    make_library(lib / "originals", "Nested.photoslibrary")
+    (tmp_path / "loose").mkdir()
+
+    assert find_libraries(tmp_path) == [lib]
+
+
+def test_no_libraries_found_returns_error(tmp_path):
+    assert main([str(tmp_path)]) == 1

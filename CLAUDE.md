@@ -1,35 +1,36 @@
 # photo-library-tools
 
-Herramientas sobre ficheros de bibliotecas `.photoslibrary` de macOS. Ver README para el propósito.
+Tools that operate on the files of macOS `.photoslibrary` libraries. See README for the purpose.
 
-## Alcance
+## Scope
 
-- Solo bibliotecas con estructura de Fotos (`*.photoslibrary`). Carpetas sueltas u otros formatos quedan fuera.
-- Solo se lee y modifica `originals/`. Nunca `database/`, `resources/`, `private/`, `scopes/`, `internal/` ni `external/`.
-- No se usa la app Fotos, AppleScript ni `Photos.sqlite`. Se acepta que la biblioteca quede inconsistente para Fotos.
+- Only libraries with the Photos structure (`*.photoslibrary`). Loose folders and other formats are out of scope.
+- Only `originals/` is read and modified. Never `database/`, `resources/`, `private/`, `scopes/`, `internal/` or `external/`.
+- No Photos app, AppleScript or `Photos.sqlite`. Leaving the library inconsistent for Photos is accepted.
 
-## Regla de borrado (dura, no negociable)
+## Deletion rule (hard, non-negotiable)
 
-Un fichero solo se puede borrar si existe otro fichero en la misma biblioteca que es idéntico. Idéntico significa, todo a la vez:
+A file may be deleted only if another file in the same library is identical. Identical means all of:
 
-1. Mismo tamaño en bytes.
-2. Mismo SHA-256. No MD5: tiene colisiones conocidas y aquí un falso positivo borra una foto. No hashes perceptuales: detectan parecidos, no copias.
-3. Comparación byte a byte completa justo antes de borrar.
+1. Same size in bytes.
+2. Same SHA-256. Not MD5: it has known collisions, and here a false positive deletes a photo. No perceptual hashes: they detect similar images, not copies.
+3. Full byte-by-byte comparison right before deleting.
 
-Además:
+Also:
 
-- Solo dentro de una misma biblioteca: una copia en otra biblioteca no cuenta.
-- Nunca se borra la última copia de un grupo: de cada grupo se conserva exactamente una, la de ruta menor en orden lexicográfico (determinista).
-- Nada de "parecidos": misma foto recomprimida, redimensionada o con otros metadatos no es duplicado y no se toca.
-- Por defecto, dry-run: solo informe. Borrar exige un flag explícito (`--apply`) y escribe un log con cada fichero borrado, su hash y la copia conservada.
-- Si un fichero cambia o desaparece entre el escaneo y el borrado, se salta.
+- Only within the same library: a copy in another library does not count.
+- Excluded: `.aae` (two identical sidecars can belong to different photos), empty files and symlinks.
+- The last copy of a group is never deleted: exactly one is kept, the one with the lexicographically smallest path (deterministic).
+- No "similar" files: the same photo recompressed, resized or with different metadata is not a duplicate and is not touched.
+- Dry-run by default: report only. Deleting requires an explicit flag (`--apply`) and writes a log with every deleted file, its hash and the kept copy.
+- If a file changes or disappears between scan and deletion, it is skipped.
 
 ## Stack
 
-- Python 3, solo librería estándar salvo necesidad justificada. Type hints, `black`.
-- Tests con `pytest` sobre bibliotecas falsas creadas en `tmp_path`. Nunca tests contra el disco real.
+- Python 3, standard library only unless justified. Type hints, `black`.
+- Tests with `pytest` on fake libraries built in `tmp_path`. Never tests against the real disk.
 
-## Datos reales
+## Real data
 
-- Las rutas locales están en `.env` (no versionado; plantilla en `.env.example`). `PHOTO_ROOT` es la carpeta con las bibliotecas.
-- Contra datos reales, solo dry-run salvo confirmación explícita del usuario.
+- Local paths live in `.env` (not versioned; template in `.env.example`). `PHOTO_ROOT` is the folder containing the libraries.
+- Against real data, dry-run only unless the user explicitly confirms.
