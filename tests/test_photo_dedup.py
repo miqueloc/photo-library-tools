@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from photo_dedup import apply_deletions, find_libraries, main, scan_library
+from photo_dedup import apply_deletions, find_libraries, main, scan_library, write_html_report
 
 PHOTO = b"\xff\xd8 jpeg bytes " * 100
 OTHER = b"\xff\xd8 other imgs " * 100  # same length as PHOTO, different content
@@ -222,14 +222,30 @@ def test_dry_run_writes_html_report_with_kept_and_duplicate(tmp_path):
     assert (lib / "originals/0/A.jpeg").resolve().as_uri() in report
 
 
-def test_apply_writes_no_html_report(tmp_path):
+def test_apply_writes_html_report_with_final_status(tmp_path):
     lib = make_library(tmp_path)
     put(lib, "0/A.jpeg", PHOTO)
     put(lib, "1/B.jpeg", PHOTO)
 
     main([str(lib), "--apply", "--log", str(tmp_path / "log.tsv")])
 
-    assert not (tmp_path / "log.html").exists()
+    report = (tmp_path / "log.html").read_text()
+    assert "Duplicate report (apply)" in report
+    assert 'class="deleted"' in report and 'class="delete"' not in report
+
+
+def test_html_report_shows_skipped_copies_with_reason(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    b = put(lib, "1/B.jpeg", PHOTO)
+    groups = scan_library(lib)
+    b.write_bytes(OTHER)
+    result = apply_deletions(lib, groups)
+
+    write_html_report(tmp_path / "r.html", [(lib, groups, result)], applied=True)
+
+    report = (tmp_path / "r.html").read_text()
+    assert 'class="skipped"' in report and "content differs" in report
 
 
 def test_html_report_escapes_file_names(tmp_path):
@@ -243,9 +259,9 @@ def test_html_report_escapes_file_names(tmp_path):
     assert "<b>&.jpeg" not in report and "&lt;b&gt;&amp;.jpeg" in report
 
 
-def test_library_without_originals_is_skipped_and_others_still_processed(tmp_path, capsys):
-    old = tmp_path / "Old.photoslibrary"
-    (old / "Masters").mkdir(parents=True)
+def test_library_without_originals_folders_is_skipped_and_others_still_processed(tmp_path, capsys):
+    broken = tmp_path / "Broken.photoslibrary"
+    (broken / "database").mkdir(parents=True)
     lib = make_library(tmp_path, "New.photoslibrary")
     put(lib, "0/A.jpeg", PHOTO)
     put(lib, "1/B.jpeg", PHOTO)
@@ -267,3 +283,41 @@ def test_log_identifies_libraries_with_the_same_name(tmp_path):
 
     libraries = {row.split("\t")[0] for row in log.read_text().splitlines()[1:]}
     assert len(libraries) == 2
+
+
+# Masters/ (Photos libraries migrated from iPhoto)
+
+
+def put_master(lib: Path, rel: str, content: bytes) -> Path:
+    path = lib / "Masters" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def test_masters_duplicates_are_deleted(tmp_path):
+    lib = tmp_path / "Old.photoslibrary"
+    a = put_master(lib, "2016/02/07/20160207-184729/IMG_2440.JPG", PHOTO)
+    b = put_master(lib, "2016/02/07/20160207-190000/IMG_2440.JPG", PHOTO)
+
+    result = apply_deletions(lib, scan_library(lib))
+
+    assert a.exists() and not b.exists() and len(result.deleted) == 1
+
+
+def test_duplicates_across_originals_and_masters_in_one_library(tmp_path):
+    lib = make_library(tmp_path)
+    a = put(lib, "0/A.jpeg", PHOTO)
+    m = put_master(lib, "2016/01/01/x/IMG.JPG", PHOTO)
+
+    groups = scan_library(lib)
+
+    assert len(groups) == 1 and {groups[0].keep, *groups[0].duplicates} == {a, m}
+
+
+def test_masters_different_content_same_name_is_not_duplicate(tmp_path):
+    lib = tmp_path / "Old.photoslibrary"
+    put_master(lib, "2016/01/01/a/IMG_0001.JPG", PHOTO)
+    put_master(lib, "2017/01/01/b/IMG_0001.JPG", OTHER)
+
+    assert scan_library(lib) == []

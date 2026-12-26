@@ -1,4 +1,4 @@
-"""Find and delete byte-identical duplicates inside the originals/ of Photos libraries.
+"""Find and delete byte-identical duplicates inside the originals of Photos libraries.
 
 Dry-run by default. See CLAUDE.md for the deletion rule.
 """
@@ -18,7 +18,8 @@ from datetime import datetime
 from pathlib import Path
 
 LIBRARY_SUFFIX = ".photoslibrary"
-ORIGINALS = "originals"
+# Where originals live: originals/ in current Photos, Masters/ in Photos libraries migrated from iPhoto.
+CONTENT_DIRS = ("originals", "Masters")
 # Edit sidecars: identical content can belong to different photos, so they are never deduplicated.
 EXCLUDED_SUFFIXES = {".aae"}
 CHUNK = 1024 * 1024
@@ -75,16 +76,21 @@ def _candidate_files(originals: Path) -> list[Path]:
     return files
 
 
-def scan_library(library: Path) -> list[DuplicateGroup]:
-    originals = library / ORIGINALS
-    if not originals.is_dir():
-        raise ValueError(f"not a Photos library (no {ORIGINALS}/): {library}")
+def content_dirs(library: Path) -> list[Path]:
+    dirs = [library / name for name in CONTENT_DIRS if (library / name).is_dir()]
+    if not dirs:
+        names = " or ".join(f"{n}/" for n in CONTENT_DIRS)
+        raise ValueError(f"not a Photos library (no {names}): {library}")
+    return dirs
 
+
+def scan_library(library: Path) -> list[DuplicateGroup]:
     by_size: dict[int, list[Path]] = defaultdict(list)
-    for path in _candidate_files(originals):
-        size = path.stat().st_size
-        if size > 0:
-            by_size[size].append(path)
+    for root in content_dirs(library):
+        for path in _candidate_files(root):
+            size = path.stat().st_size
+            if size > 0:
+                by_size[size].append(path)
 
     groups: list[DuplicateGroup] = []
     for size, paths in by_size.items():
@@ -101,12 +107,12 @@ def scan_library(library: Path) -> list[DuplicateGroup]:
     return sorted(groups, key=lambda g: g.keep)
 
 
-def _check_before_delete(group: DuplicateGroup, dup: Path, originals: Path) -> str | None:
+def _check_before_delete(group: DuplicateGroup, dup: Path, roots: list[Path]) -> str | None:
     """Return a reason to skip, or None if dup is safe to delete."""
     if dup == group.keep:
         return "duplicate is the kept copy"
-    if originals.resolve() not in dup.resolve().parents:
-        return "outside originals/"
+    if not any(root.resolve() in dup.resolve().parents for root in roots):
+        return "outside the originals folders"
     for path in (group.keep, dup):
         if path.is_symlink() or not path.is_file():
             return f"missing or not a regular file: {path}"
@@ -118,11 +124,11 @@ def _check_before_delete(group: DuplicateGroup, dup: Path, originals: Path) -> s
 
 
 def apply_deletions(library: Path, groups: list[DuplicateGroup]) -> ApplyResult:
-    originals = library / ORIGINALS
+    roots = content_dirs(library)
     result = ApplyResult(deleted=[], skipped=[])
     for group in groups:
         for dup in group.duplicates:
-            reason = _check_before_delete(group, dup, originals)
+            reason = _check_before_delete(group, dup, roots)
             if reason:
                 result.skipped.append((group, dup, reason))
                 continue
@@ -168,23 +174,50 @@ def _preview(path: Path) -> str:
     return f'<div class="nopreview">{html.escape(suffix or "no extension")}</div>'
 
 
-def _file_card(library: Path, path: Path, role: str) -> str:
+def _file_card(library: Path, path: Path, role: str, label: str | None = None) -> str:
     rel = html.escape(str(path.relative_to(library)))
     uri = html.escape(path.resolve().as_uri())
+    preview = _preview(path) if path.exists() else '<div class="nopreview">deleted</div>'
     return (
-        f'<figure class="{role}">{_preview(path)}'
-        f'<figcaption><b>{role}</b> <a href="{uri}">{rel}</a></figcaption></figure>'
+        f'<figure class="{role}">{preview}'
+        f'<figcaption><b>{html.escape(label or role)}</b> <a href="{uri}">{rel}</a>'
+        "</figcaption></figure>"
     )
 
 
-def write_html_report(path: Path, scans: list[tuple[Path, list[DuplicateGroup]]]) -> None:
-    """Write a dry-run report showing each duplicate group side by side for visual review."""
-    total_copies = sum(len(g.duplicates) for _, groups in scans for g in groups)
-    total_bytes = sum(g.size * len(g.duplicates) for _, groups in scans for g in groups)
+def _dup_card(library: Path, dup: Path, result: ApplyResult | None) -> str:
+    if result is None:
+        return _file_card(library, dup, "delete")
+    if any(d == dup for _, d in result.deleted):
+        return _file_card(library, dup, "deleted")
+    reason = next((r for _, d, r in result.skipped if d == dup), "not processed")
+    return _file_card(library, dup, "skipped", f"skipped: {reason}")
+
+
+Scan = tuple[Path, list[DuplicateGroup], "ApplyResult | None"]
+
+
+def write_html_report(path: Path, scans: list[Scan], applied: bool) -> None:
+    """Write a report showing each duplicate group side by side for visual review."""
+    total_copies = sum(len(g.duplicates) for _, groups, _ in scans for g in groups)
+    total_bytes = sum(g.size * len(g.duplicates) for _, groups, _ in scans for g in groups)
+    mode = "apply" if applied else "dry-run"
+    if applied:
+        deleted = sum(len(r.deleted) for _, _, r in scans if r)
+        skipped = sum(len(r.skipped) for _, _, r in scans if r)
+        summary = (
+            f"<p>{deleted} copies deleted, {skipped} skipped. Green is kept, red was deleted, "
+            "orange was skipped.</p>"
+        )
+    else:
+        summary = (
+            f"<p>Nothing was deleted. {total_copies} extra copies, {total_bytes / 1e9:.2f} GB "
+            "would be freed with <code>--apply</code>. Green is kept, red would be deleted.</p>"
+        )
     parts = [
         "<!DOCTYPE html>",
         '<html lang="en"><head><meta charset="utf-8">',
-        "<title>Duplicate report (dry-run)</title>",
+        f"<title>Duplicate report ({mode})</title>",
         "<style>",
         "body{font:14px -apple-system,sans-serif;margin:2em;color:#222}",
         ".group{border:1px solid #ddd;border-radius:6px;padding:.8em;margin:1em 0}",
@@ -194,13 +227,13 @@ def write_html_report(path: Path, scans: list[tuple[Path, list[DuplicateGroup]]]
         "figure img,figure video,.nopreview{width:220px;height:165px;object-fit:contain;"
         "background:#f3f3f3;display:flex;align-items:center;justify-content:center}",
         "figcaption{font-size:11px;word-break:break-all}",
-        "figure.keep{outline:3px solid #2a2}figure.delete{outline:3px solid #c33}",
+        "figure.keep{outline:3px solid #2a2}",
+        "figure.delete,figure.deleted{outline:3px solid #c33}figure.skipped{outline:3px solid #e90}",
         "</style></head><body>",
-        "<h1>Duplicate report (dry-run)</h1>",
-        f"<p>Nothing was deleted. {total_copies} extra copies, {total_bytes / 1e9:.2f} GB "
-        "would be freed with <code>--apply</code>. Green is kept, red would be deleted.</p>",
+        f"<h1>Duplicate report ({mode})</h1>",
+        summary,
     ]
-    for library, groups in scans:
+    for library, groups, result in scans:
         copies = sum(len(g.duplicates) for g in groups)
         size = sum(g.size * len(g.duplicates) for g in groups)
         parts.append(
@@ -209,7 +242,7 @@ def write_html_report(path: Path, scans: list[tuple[Path, list[DuplicateGroup]]]
         )
         for g in groups:
             cards = [_file_card(library, g.keep, "keep")]
-            cards += [_file_card(library, dup, "delete") for dup in g.duplicates]
+            cards += [_dup_card(library, dup, result) for dup in g.duplicates]
             parts.append(
                 f'<section class="group"><header>sha256 {g.sha256} · {g.size:,} bytes</header>'
                 f'<div class="files">{"".join(cards)}</div></section>'
@@ -247,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     log = args.log or Path("logs") / f"dedup-{datetime.now():%Y%m%d-%H%M%S}.tsv"
     mode = "APPLY" if args.apply else "dry-run"
     total_copies = total_bytes = 0
-    scans: list[tuple[Path, list[DuplicateGroup]]] = []
+    scans: list[Scan] = []
     for library in libraries:
         try:
             groups = scan_library(library)
@@ -258,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         size = sum(g.size * len(g.duplicates) for g in groups)
         result = apply_deletions(library, groups) if args.apply else None
         write_log(log, library, groups, result)
-        scans.append((library, groups))
+        scans.append((library, groups, result))
         line = (
             f"[{mode}] {library}: {len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB"
         )
@@ -268,10 +301,9 @@ def main(argv: list[str] | None = None) -> int:
         total_copies += copies
         total_bytes += size
     print(f"[{mode}] total: {total_copies} extra copies, {total_bytes / 1e9:.2f} GB. Log: {log}")
-    if not args.apply:
-        report = log.with_suffix(".html")
-        write_html_report(report, scans)
-        print(f"[{mode}] report: {report}")
+    report = log.with_suffix(".html")
+    write_html_report(report, scans, args.apply)
+    print(f"[{mode}] report: {report}")
     return 0
 
 

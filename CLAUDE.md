@@ -5,7 +5,7 @@ Tools that operate on the files of macOS `.photoslibrary` libraries. See README 
 ## Scope
 
 - Only libraries with the Photos structure (`*.photoslibrary`). Loose folders and other formats are out of scope.
-- Only `originals/` is read and modified. Never `database/`, `resources/`, `private/`, `scopes/`, `internal/` or `external/`.
+- Only the originals folders are read and modified: `originals/` (current Photos) and `Masters/` (Photos libraries migrated from iPhoto). Never `database/`, `resources/`, `private/`, `scopes/`, `internal/`, `external/` or any other folder.
 - No Photos app, AppleScript or `Photos.sqlite`. Leaving the library inconsistent for Photos is accepted.
 
 ## Deletion rule (hard, non-negotiable)
