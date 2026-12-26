@@ -9,6 +9,7 @@ import argparse
 import csv
 import filecmp
 import hashlib
+import html
 import os
 import sys
 from collections import defaultdict
@@ -21,6 +22,9 @@ ORIGINALS = "originals"
 # Edit sidecars: identical content can belong to different photos, so they are never deduplicated.
 EXCLUDED_SUFFIXES = {".aae"}
 CHUNK = 1024 * 1024
+# Previews in the HTML report. HEIC renders in Safari only.
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".heic", ".heif", ".webp", ".tif", ".tiff"}
+VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v"}
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,67 @@ def write_log(
                 )
 
 
+def _preview(path: Path) -> str:
+    uri = html.escape(path.resolve().as_uri())
+    suffix = path.suffix.lower()
+    if suffix in IMAGE_SUFFIXES:
+        return f'<img src="{uri}" loading="lazy" alt="">'
+    if suffix in VIDEO_SUFFIXES:
+        return f'<video src="{uri}" preload="none" controls></video>'
+    return f'<div class="nopreview">{html.escape(suffix or "no extension")}</div>'
+
+
+def _file_card(library: Path, path: Path, role: str) -> str:
+    rel = html.escape(str(path.relative_to(library)))
+    uri = html.escape(path.resolve().as_uri())
+    return (
+        f'<figure class="{role}">{_preview(path)}'
+        f'<figcaption><b>{role}</b> <a href="{uri}">{rel}</a></figcaption></figure>'
+    )
+
+
+def write_html_report(path: Path, scans: list[tuple[Path, list[DuplicateGroup]]]) -> None:
+    """Write a dry-run report showing each duplicate group side by side for visual review."""
+    total_copies = sum(len(g.duplicates) for _, groups in scans for g in groups)
+    total_bytes = sum(g.size * len(g.duplicates) for _, groups in scans for g in groups)
+    parts = [
+        "<!DOCTYPE html>",
+        '<html lang="en"><head><meta charset="utf-8">',
+        "<title>Duplicate report (dry-run)</title>",
+        "<style>",
+        "body{font:14px -apple-system,sans-serif;margin:2em;color:#222}",
+        ".group{border:1px solid #ddd;border-radius:6px;padding:.8em;margin:1em 0}",
+        ".group header{font-family:ui-monospace,monospace;font-size:12px;color:#666}",
+        ".files{display:flex;flex-wrap:wrap;gap:.8em}",
+        "figure{margin:0;width:220px}",
+        "figure img,figure video,.nopreview{width:220px;height:165px;object-fit:contain;"
+        "background:#f3f3f3;display:flex;align-items:center;justify-content:center}",
+        "figcaption{font-size:11px;word-break:break-all}",
+        "figure.keep{outline:3px solid #2a2}figure.delete{outline:3px solid #c33}",
+        "</style></head><body>",
+        "<h1>Duplicate report (dry-run)</h1>",
+        f"<p>Nothing was deleted. {total_copies} extra copies, {total_bytes / 1e9:.2f} GB "
+        "would be freed with <code>--apply</code>. Green is kept, red would be deleted.</p>",
+    ]
+    for library, groups in scans:
+        copies = sum(len(g.duplicates) for g in groups)
+        size = sum(g.size * len(g.duplicates) for g in groups)
+        parts.append(
+            f"<h2>{html.escape(library.name)}</h2>"
+            f"<p>{len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB</p>"
+        )
+        for g in groups:
+            cards = [_file_card(library, g.keep, "keep")]
+            cards += [_file_card(library, dup, "delete") for dup in g.duplicates]
+            parts.append(
+                f'<section class="group"><header>sha256 {g.sha256} · {g.size:,} bytes</header>'
+                f'<div class="files">{"".join(cards)}</div></section>'
+            )
+    parts.append("</body></html>")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(parts), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -164,7 +229,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--apply", action="store_true", help="delete duplicates (default: dry-run)")
     parser.add_argument(
-        "--log", type=Path, help="TSV log path (default: logs/dedup-<timestamp>.tsv)"
+        "--log",
+        type=Path,
+        help="TSV log path (default: logs/dedup-<timestamp>.tsv); "
+        "dry-run also writes an HTML report next to it",
     )
     args = parser.parse_args(argv)
 
@@ -179,12 +247,14 @@ def main(argv: list[str] | None = None) -> int:
     log = args.log or Path("logs") / f"dedup-{datetime.now():%Y%m%d-%H%M%S}.tsv"
     mode = "APPLY" if args.apply else "dry-run"
     total_copies = total_bytes = 0
+    scans: list[tuple[Path, list[DuplicateGroup]]] = []
     for library in libraries:
         groups = scan_library(library)
         copies = sum(len(g.duplicates) for g in groups)
         size = sum(g.size * len(g.duplicates) for g in groups)
         result = apply_deletions(library, groups) if args.apply else None
         write_log(log, library, groups, result)
+        scans.append((library, groups))
         line = f"[{mode}] {library.name}: {len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB"
         if result:
             line += f" | deleted {len(result.deleted)}, skipped {len(result.skipped)}"
@@ -192,6 +262,10 @@ def main(argv: list[str] | None = None) -> int:
         total_copies += copies
         total_bytes += size
     print(f"[{mode}] total: {total_copies} extra copies, {total_bytes / 1e9:.2f} GB. Log: {log}")
+    if not args.apply:
+        report = log.with_suffix(".html")
+        write_html_report(report, scans)
+        print(f"[{mode}] report: {report}")
     return 0
 
 

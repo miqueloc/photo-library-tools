@@ -203,3 +203,41 @@ def test_find_libraries_does_not_descend_into_libraries(tmp_path):
 
 def test_no_libraries_found_returns_error(tmp_path):
     assert main([str(tmp_path)]) == 1
+
+
+# HTML report
+
+
+def test_dry_run_writes_html_report_with_kept_and_duplicate(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+    log = tmp_path / "log.tsv"
+
+    main([str(lib), "--log", str(log)])
+
+    report = (tmp_path / "log.html").read_text()
+    assert report.index("originals/0/A.jpeg") < report.index("originals/1/B.jpeg")
+    assert 'class="keep"' in report and 'class="delete"' in report
+    assert (lib / "originals/0/A.jpeg").resolve().as_uri() in report
+
+
+def test_apply_writes_no_html_report(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+
+    main([str(lib), "--apply", "--log", str(tmp_path / "log.tsv")])
+
+    assert not (tmp_path / "log.html").exists()
+
+
+def test_html_report_escapes_file_names(tmp_path):
+    lib = make_library(tmp_path)
+    put(lib, "0/<b>&.jpeg", PHOTO)
+    put(lib, "1/x.jpeg", PHOTO)
+
+    main([str(lib), "--log", str(tmp_path / "log.tsv")])
+
+    report = (tmp_path / "log.html").read_text()
+    assert "<b>&.jpeg" not in report and "&lt;b&gt;&amp;.jpeg" in report
