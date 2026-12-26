@@ -148,7 +148,7 @@ def write_log(
             for dup in g.duplicates:
                 w.writerow(
                     [
-                        library.name,
+                        library,
                         g.sha256,
                         g.size,
                         dup.relative_to(library),
@@ -204,7 +204,7 @@ def write_html_report(path: Path, scans: list[tuple[Path, list[DuplicateGroup]]]
         copies = sum(len(g.duplicates) for g in groups)
         size = sum(g.size * len(g.duplicates) for g in groups)
         parts.append(
-            f"<h2>{html.escape(library.name)}</h2>"
+            f"<h2>{html.escape(str(library))}</h2>"
             f"<p>{len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB</p>"
         )
         for g in groups:
@@ -249,13 +249,19 @@ def main(argv: list[str] | None = None) -> int:
     total_copies = total_bytes = 0
     scans: list[tuple[Path, list[DuplicateGroup]]] = []
     for library in libraries:
-        groups = scan_library(library)
+        try:
+            groups = scan_library(library)
+        except ValueError as e:
+            print(f"[{mode}] skipped: {e}", file=sys.stderr)
+            continue
         copies = sum(len(g.duplicates) for g in groups)
         size = sum(g.size * len(g.duplicates) for g in groups)
         result = apply_deletions(library, groups) if args.apply else None
         write_log(log, library, groups, result)
         scans.append((library, groups))
-        line = f"[{mode}] {library.name}: {len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB"
+        line = (
+            f"[{mode}] {library}: {len(groups)} groups, {copies} extra copies, {size / 1e9:.2f} GB"
+        )
         if result:
             line += f" | deleted {len(result.deleted)}, skipped {len(result.skipped)}"
         print(line)

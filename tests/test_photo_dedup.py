@@ -241,3 +241,29 @@ def test_html_report_escapes_file_names(tmp_path):
 
     report = (tmp_path / "log.html").read_text()
     assert "<b>&.jpeg" not in report and "&lt;b&gt;&amp;.jpeg" in report
+
+
+def test_library_without_originals_is_skipped_and_others_still_processed(tmp_path, capsys):
+    old = tmp_path / "Old.photoslibrary"
+    (old / "Masters").mkdir(parents=True)
+    lib = make_library(tmp_path, "New.photoslibrary")
+    put(lib, "0/A.jpeg", PHOTO)
+    put(lib, "1/B.jpeg", PHOTO)
+
+    assert main([str(tmp_path), "--apply", "--log", str(tmp_path / "log.tsv")]) == 0
+
+    assert files_in(lib) == {"originals/0/A.jpeg"}
+    assert "skipped" in capsys.readouterr().err
+
+
+def test_log_identifies_libraries_with_the_same_name(tmp_path):
+    for parent in ("2022", "2023"):
+        lib = make_library(tmp_path / parent, "Photos Library.photoslibrary")
+        put(lib, "0/A.jpeg", PHOTO)
+        put(lib, "1/B.jpeg", PHOTO)
+    log = tmp_path / "log.tsv"
+
+    main([str(tmp_path), "--log", str(log)])
+
+    libraries = {row.split("\t")[0] for row in log.read_text().splitlines()[1:]}
+    assert len(libraries) == 2
