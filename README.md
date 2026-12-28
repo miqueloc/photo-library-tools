@@ -38,6 +38,34 @@ Each `photo_dedup.py` run writes a TSV to `logs/` with every duplicate, the kept
 
 Each `photo_album.py` run writes a TSV with the source, destination, date and status of every file, plus an HTML report by month.
 
+## Importing photos from an iPhone
+
+`PHOTO_ROOT` is a temporary folder for imports. The photos end up in `photos-master-album/`, next to it.
+
+1. Connect the external disk and the iPhone.
+2. Open Photos while holding Option (⌥), choose **Create New** and save the library inside `PHOTO_ROOT`, for example `iPhone-2027.photoslibrary`. In Photos > Settings > General, check that **Copy items to the Photos library** is on.
+3. Select the iPhone in the sidebar and import the photos. **Delete items after import** removes them from the iPhone, and until you make a backup (step 8) the disk holds the only copy. It is safer to leave it off and delete them from the iPhone at the end.
+4. When the import has finished, quit Photos.
+5. From this repo, do a dry-run. It moves nothing:
+
+   ```sh
+   set -a; source .env; set +a
+   .venv/bin/python photo_album.py "$PHOTO_ROOT"
+   ```
+
+6. Open the HTML report it prints. Check the number of files and the ones outlined in orange, which have no capture date in the file.
+7. Move the photos. Keep the TSV log: it is the only record of where each file came from.
+
+   ```sh
+   .venv/bin/python photo_album.py "$PHOTO_ROOT" --apply
+   ```
+
+8. Check that the status line shows no `error` and that the new photos open in `photos-master-album/`. Then back the album up to another disk.
+9. If you want the edited versions, copy them from `resources/renders/` (right-click the library > **Show Package Contents**).
+10. Move the library to the Trash. `PHOTO_ROOT` is ready for the next import.
+
+If iCloud Photos is on, deleting photos from the iPhone also deletes them from iCloud and your other devices.
+
 ## Warning
 
 Deleting or moving files from the originals folders leaves the Photos database inconsistent: Photos will show photos with missing originals. This is accepted: the library is used as file storage (opened with "Show Package Contents"), not through Photos.
