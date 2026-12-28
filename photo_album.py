@@ -1,5 +1,7 @@
 """Move the originals of Photos libraries into a single YYYY/MM album.
 
+Edited versions (Portrait mode, filters, crops) go next to their original, marked _edited.
+
 Dry-run by default. Files are moved, never deleted or overwritten. See README.md.
 """
 
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from photo_dedup import (
+    IMAGE_SUFFIXES,
     LIBRARY_SUFFIX,
     VIDEO_SUFFIXES,
     _candidate_files,
@@ -31,7 +34,11 @@ from photo_dedup import (
 ALBUM_NAME = "photos-master-album"
 # Also the folders left behind by the iPhoto to Photos migration. Only moved from, never deduplicated.
 LIBRARY_SUFFIXES = (LIBRARY_SUFFIX, ".migratedphotolibrary", ".photoslibrary_prepare")
+EDITED_MARK = "_edited"
 UNKNOWN_DIR = "unknown-date"
+# Full size edited versions in current Photos libraries, named <UUID of the original>_<...>.<ext>.
+RENDERS_DIR = Path("resources/renders")
+UUID = re.compile(r"[0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}", re.IGNORECASE)
 # Photos stores the video of a Live Photo as <UUID>_3.mov next to <UUID>.jpeg.
 LIVE_VIDEO_MARK = "_3"
 # Earlier dates are camera clock defaults (1970, 1980), not capture dates.
@@ -48,9 +55,11 @@ class Item:
     source: Path
     size: int
     date: datetime | None
-    date_source: str  # exif, video, mtime, unknown or - (not read: already in the album)
+    # exif, video, mtime, unknown, original (edited version) or - (not read: already in the album)
+    date_source: str
     dest: Path | None  # None when the file is already in the album
     status: str = "dry-run"
+    same: Path | None = None  # the identical file, when dest is None
 
 
 def _exif_date(tiff: bytes) -> str | None:
@@ -187,9 +196,11 @@ def _dest(album: Path, path: Path, date: datetime | None, n: int) -> Path:
 class _Contents:
     """Files in the album, present or planned, to find identical ones."""
 
-    def __init__(self) -> None:
+    def __init__(self, folder: Path) -> None:
         self._by_size: dict[int, list[tuple[Path, int]]] = defaultdict(list)
         self._hashes: dict[int, str] = {}  # by inode: old libraries hard link the same files
+        for path in _candidate_files(folder):  # empty if the folder does not exist
+            self.add(path)
 
     def _hash(self, path: Path, inode: int) -> str:
         if inode not in self._hashes:
@@ -213,10 +224,7 @@ class _Contents:
 
 
 def plan_album(libraries: list[Path], album: Path) -> list[Item]:
-    contents = _Contents()
-    if album.is_dir():
-        for path in _candidate_files(album):
-            contents.add(path)
+    contents = _Contents(album)
     taken: set[str] = set()  # lower case: macOS volumes are usually case-insensitive
     items: list[Item] = []
     for library in libraries:
@@ -228,6 +236,7 @@ def plan_album(libraries: list[Path], album: Path) -> list[Item]:
                 item = Item(library, path, size, None, "-", None)
                 items.append(item)
                 if same := contents.find(path):
+                    item.same = same
                     item.status = f"skipped: identical to {same}"
                     continue
                 contents.add(path)
@@ -246,6 +255,57 @@ def plan_album(libraries: list[Path], album: Path) -> list[Item]:
                 item.date, item.date_source = date, date_source
                 item.dest = _dest(album, item.source, date, n)
                 taken.add(str(item.dest).lower())
+    return items
+
+
+def _uuid_of(path: Path) -> str | None:
+    match = UUID.search(path.stem)
+    return match[0].upper() if match else None
+
+
+def plan_edited(libraries: list[Path], album: Path, originals: list[Item]) -> list[Item]:
+    """Plan the edited versions, each one named after its original in the album."""
+    contents = _Contents(album)
+    # UUID -> original in the album, planned now or moved in an earlier run. Photos before videos,
+    # so the edited version of a Live Photo is named after the photo.
+    planned = {i.source: i.dest for i in originals if i.dest}
+    found = [(i.source, i.dest or planned.get(i.same, i.same), i.date) for i in originals]
+    found += [(p, p, None) for p in _candidate_files(album) if EDITED_MARK not in p.stem]
+    found.sort(key=lambda f: f[0].suffix.lower() in VIDEO_SUFFIXES)
+    by_uuid: dict[str, tuple[Path, datetime | None]] = {}
+    for source, dest, date in found:
+        if (uuid := _uuid_of(source)) and dest:
+            by_uuid.setdefault(uuid, (dest, date))
+
+    taken = {str(dest).lower() for dest in planned.values()}
+    items: list[Item] = []
+    for library in libraries:
+        for path in sorted(_candidate_files(library / RENDERS_DIR)):
+            if path.suffix.lower() not in IMAGE_SUFFIXES | VIDEO_SUFFIXES:
+                continue
+            item = Item(library, path, path.stat().st_size, None, "-", None)
+            items.append(item)
+            if same := contents.find(path):
+                item.same = same
+                item.status = f"skipped: identical to {same}"
+                continue
+            contents.add(path)
+            original = by_uuid.get(_uuid_of(path) or "")
+            if original:
+                base, item.date = original
+                item.date_source = "original"
+            else:
+                item.date, item.date_source = date_of(path)
+                base = _dest(album, path, item.date, 1)
+            n = 1
+            while True:
+                suffix = f"_{n}" if n > 1 else ""
+                dest = base.with_name(f"{base.stem}{EDITED_MARK}{suffix}{path.suffix}")
+                if str(dest).lower() not in taken and not dest.exists():
+                    break
+                n += 1
+            item.dest = dest
+            taken.add(str(dest).lower())
     return items
 
 
@@ -375,14 +435,18 @@ def main(argv: list[str] | None = None) -> int:
 
     mode = "APPLY" if args.apply else "dry-run"
     log = args.log or Path("logs") / f"album-{datetime.now():%Y%m%d-%H%M%S}.tsv"
-    items = plan_album(libraries, album)
+    originals = plan_album(libraries, album)
+    edited = plan_edited(libraries, album, originals)
+    items = originals + edited
     run(items, log, args.apply)
     report = log.with_suffix(".html")
     write_html_report(report, items, album, args.apply)
 
     for library in libraries:
-        own = [i for i in items if i.library == library]
-        print(f"[{mode}] {library}: {len(own)} files, {sum(i.size for i in own) / 1e9:.2f} GB")
+        for kind, group in (("originals", originals), ("edited versions", edited)):
+            own = [i for i in group if i.library == library]
+            size = sum(i.size for i in own) / 1e9
+            print(f"[{mode}] {library}: {len(own)} {kind}, {size:.2f} GB")
     print(f"[{mode}] dates: {dict(Counter(i.date_source for i in items))}")
     print(f"[{mode}] status: {dict(Counter(i.status.split(':')[0] for i in items))}")
     print(f"[{mode}] album: {album}\n[{mode}] log: {log}\n[{mode}] report: {report}")

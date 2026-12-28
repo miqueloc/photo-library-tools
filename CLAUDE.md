@@ -6,7 +6,8 @@ Tools that operate on the files of macOS `.photoslibrary` libraries. See README 
 
 - Only libraries with the Photos structure (`*.photoslibrary`). Loose folders and other formats are out of scope.
 - Only the originals folders are read and modified: `originals/` (current Photos) and `Masters/` (Photos libraries migrated from iPhoto). Never `database/`, `resources/`, `private/`, `scopes/`, `internal/`, `external/` or any other folder.
-- `photo_album.py` moves originals into an album folder (default `photos-master-album/`, next to `$PHOTO_ROOT`), the only place written to outside the libraries. It never deletes or overwrites; `.aae` files and files already in the album stay in the library. It also accepts the old iPhoto folders (`*.migratedphotolibrary`, `*.photoslibrary_prepare`); `photo_dedup.py` does not.
+- Exception: `photo_album.py` also moves the edited versions (Portrait mode, filters, crops) out of `resources/renders/`, into the album next to their original, with `_edited` in the name.
+- `photo_album.py` moves originals into an album folder (default `photos-master-album/`, next to `$PHOTO_ROOT`). It is the only place written to outside the libraries. The original always goes to the album, even if there is an edited version. It never deletes or overwrites; `.aae` files and files already in the album stay in the library. It also accepts the old iPhoto folders (`*.migratedphotolibrary`, `*.photoslibrary_prepare`); `photo_dedup.py` does not.
 - No Photos app, AppleScript or `Photos.sqlite`. Leaving the library inconsistent for Photos is accepted.
 
 ## Deletion rule (hard, non-negotiable)

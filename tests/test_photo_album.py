@@ -191,3 +191,61 @@ def test_default_album_is_next_to_photo_root(
     monkeypatch.setenv("PHOTO_ROOT", str(root))
     assert main([str(root), "--apply", "--log", str(tmp_path / "log.tsv")]) == 0
     assert album_files(tmp_path / "photos-master-album") == ["2024/06/2024-15-06_U.jpeg"]
+
+
+U1 = "0015E895-2A77-4FD0-949E-1DFFF02D6CE1"
+U2 = "006C6F20-E8C4-4DD9-AD5C-610C9BD08118"
+
+
+def edited_files(album: Path) -> list[str]:
+    return [f for f in album_files(album) if "_edited" in f]
+
+
+def test_edited_version_goes_next_to_the_original(
+    tmp_path: Path, library: Path, album: Path
+) -> None:
+    original = jpeg("2024:06:15 10:00:00", b"original")
+    add(library, f"originals/0/{U1}.jpeg", original)
+    add(library, f"originals/0/{U1}_3.mov", mov(b"live"))
+    add(library, f"resources/renders/0/{U1}_1_201_a.jpeg", b"portrait")
+    add(library, f"resources/renders/0/{U1}_2_100_a.mov", b"portrait video")
+    plist = add(library, f"resources/renders/0/{U1}.plist", b"adjustments")
+    assert run_tool(tmp_path, album, library, "--apply") == 0
+    name = f"2024/06/2024-15-06_{U1}"
+    assert (album / f"{name}.jpeg").read_bytes() == original
+    assert album_files(album) == [
+        f"{name}.jpeg",
+        f"{name}_3.mov",
+        f"{name}_edited.jpeg",
+        f"{name}_edited.mov",
+    ]
+    assert plist.exists()
+
+
+def test_edited_version_finds_original_moved_in_an_earlier_run(
+    tmp_path: Path, library: Path, album: Path
+) -> None:
+    add(library, f"originals/0/{U1}.jpeg", jpeg("2024:06:15 10:00:00"))
+    run_tool(tmp_path, album, library, "--apply")
+    for n, content in enumerate((b"portrait", b"other")):
+        add(library, f"resources/renders/0/{U1}_1_201_a.jpeg", content)
+        run_tool(tmp_path, album, library, "--apply", log=f"edited{n}.tsv")
+    name = f"2024/06/2024-15-06_{U1}_edited"
+    assert edited_files(album) == [f"{name}.jpeg", f"{name}_2.jpeg"]
+
+
+def test_edited_version_of_a_duplicate_and_without_original(
+    tmp_path: Path, library: Path, album: Path
+) -> None:
+    content = jpeg("2024:06:15 10:00:00")
+    add(library, f"originals/0/{U1}.jpeg", content)
+    add(library, f"originals/0/{U2}.jpeg", content)
+    add(library, f"resources/renders/0/{U1}_1_201_a.jpeg", b"one")
+    add(library, f"resources/renders/0/{U2}_1_201_a.jpeg", b"two")
+    add(library, "resources/renders/0/orphan.jpeg", b"three", mtime="2021-05-04")
+    run_tool(tmp_path, album, library, "--apply")
+    assert edited_files(album) == [
+        "2021/05/2021-04-05_orphan_edited.jpeg",
+        f"2024/06/2024-15-06_{U1}_edited.jpeg",
+        f"2024/06/2024-15-06_{U1}_edited_2.jpeg",
+    ]

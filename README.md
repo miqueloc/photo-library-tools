@@ -17,7 +17,7 @@ Tools for cleaning macOS Photos libraries (`.photoslibrary`) by working on the f
 - Also reads the old iPhoto folders `*.migratedphotolibrary` and `*.photoslibrary_prepare`.
 - A Live Photo video takes the date of its photo.
 - Default destination: `photos-master-album/`, next to `PHOTO_ROOT`. Change it with `--album`. It must be on the same volume as the libraries.
-- Only originals are moved. Edited versions (Portrait mode, crops, filters) live in `resources/renders/` and stay in the library.
+- Edited versions (Portrait mode, filters, crops) go next to their original, with the same name plus `_edited`. The untouched original always goes to the album. Current Photos libraries only: older ones keep their edits elsewhere and those are not moved.
 
 ## Usage
 
@@ -40,7 +40,7 @@ Each `photo_album.py` run writes a TSV with the source, destination, date and st
 
 ## Importing photos from an iPhone
 
-`PHOTO_ROOT` is a temporary folder for imports. The photos end up in `photos-master-album/`, next to it.
+`PHOTO_ROOT` is a temporary folder for imports. The photos end up in `photos-master-album/`, next to it: the originals and, beside each one, its edited version (Portrait mode, filters, crops) with `_edited` in the name.
 
 1. Connect the external disk and the iPhone.
 2. Open Photos while holding Option (⌥), choose **Create New** and save the library inside `PHOTO_ROOT`, for example `iPhone-2027.photoslibrary`. In Photos > Settings > General, check that **Copy items to the Photos library** is on.
@@ -61,10 +61,7 @@ Each `photo_album.py` run writes a TSV with the source, destination, date and st
    ```
 
 8. Check that the status line shows no `error` and that the new photos open in `photos-master-album/`. Then back the album up to another disk.
-9. If you want the edited versions, copy them from `resources/renders/` (right-click the library > **Show Package Contents**).
-10. Move the library to the Trash. `PHOTO_ROOT` is ready for the next import.
-
-If iCloud Photos is on, deleting photos from the iPhone also deletes them from iCloud and your other devices.
+9. Move the library to the Trash. `PHOTO_ROOT` is ready for the next import.
 
 ## Warning
 
@@ -77,8 +74,9 @@ Library.photoslibrary/
 ├── originals/0..F/<UUID>.<ext>   # imported originals (jpeg, heic, mov, png, aae…)
 ├── Masters/YYYY/MM/DD/…/<name>   # originals in libraries migrated from iPhoto
 ├── database/                     # Photos.sqlite: never read or modified
+├── resources/renders/            # edited versions, moved by photo_album.py
 ├── resources/                    # thumbnails and derivatives: never modified
 └── …
 ```
 
-Only `originals/` and `Masters/` are touched.
+Only `originals/`, `Masters/` and, for the album, `resources/renders/` are touched.
