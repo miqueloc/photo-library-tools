@@ -321,3 +321,9 @@ def test_masters_different_content_same_name_is_not_duplicate(tmp_path):
     put_master(lib, "2017/01/01/b/IMG_0001.JPG", OTHER)
 
     assert scan_library(lib) == []
+
+
+def test_old_iphoto_folders_are_never_deduplicated(tmp_path):
+    make_library(tmp_path, "Old.migratedphotolibrary")
+    make_library(tmp_path, "Old.photoslibrary_prepare")
+    assert find_libraries(tmp_path) == []

@@ -42,16 +42,16 @@ class ApplyResult:
     skipped: list[tuple[DuplicateGroup, Path, str]]
 
 
-def find_libraries(root: Path) -> list[Path]:
+def find_libraries(root: Path, suffixes: tuple[str, ...] = (LIBRARY_SUFFIX,)) -> list[Path]:
     """Return root if it is a library, else every library below it (not nested inside one)."""
-    if root.name.endswith(LIBRARY_SUFFIX):
+    if root.name.endswith(suffixes):
         return [root]
     found: list[Path] = []
     for dirpath, dirnames, _ in os.walk(root):
         for name in sorted(dirnames):
-            if name.endswith(LIBRARY_SUFFIX):
+            if name.endswith(suffixes):
                 found.append(Path(dirpath) / name)
-        dirnames[:] = [d for d in dirnames if not d.endswith(LIBRARY_SUFFIX)]
+        dirnames[:] = [d for d in dirnames if not d.endswith(suffixes)]
     return sorted(found)
 
 
